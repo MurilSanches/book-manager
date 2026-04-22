@@ -25,8 +25,10 @@ from itertools import combinations
 from pathlib import Path
 
 import pandas as pd
-from sentence_transformers import InputExample, SentenceTransformer, losses
-from torch.utils.data import DataLoader
+from datasets import Dataset
+from sentence_transformers import SentenceTransformer, losses
+from sentence_transformers.trainer import SentenceTransformerTrainer
+from sentence_transformers.training_args import SentenceTransformerTrainingArguments
 
 from utils import build_document, load_csv
 
@@ -35,33 +37,48 @@ from utils import build_document, load_csv
 CSV_PATH             = Path(__file__).parent / "Books.csv"
 BASE_MODEL           = "all-MiniLM-L6-v2"
 OUTPUT_DIR           = Path(__file__).parent / "model" / "books-sbert"
-MAX_PAIRS_PER_AUTHOR = 20      # menos pares por autor → menos contaminação no batch
-BATCH_SIZE           = 32      # batch menor → menos chance de mesmo autor cair como negativo
+MAX_PAIRS_PER_AUTHOR = 20      # limita pares por autor → menos contaminação no batch
+BATCH_SIZE           = 32      # batch menor → menos chance de mesmo autor virar negativo
 EPOCHS               = 1
-WARMUP_RATIO         = 0.2    # warmup maior → atualização mais suave no início
-LEARNING_RATE        = 2e-6   # LR baixo → evita catastrophic forgetting do pré-treino
+WARMUP_RATIO         = 0.2     # atualização mais suave no início
+LEARNING_RATE        = 2e-6    # LR baixo → evita catastrophic forgetting
 SEED                 = 42
 
-def build_pairs(df: pd.DataFrame) -> list[InputExample]:
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
+
+def build_pairs(df: pd.DataFrame) -> list[tuple[str, str]]:
     """Gera pares positivos (mesmo autor) para o MultipleNegativesRankingLoss."""
     random.seed(SEED)
     df = df.copy()
     df["_doc"] = df.apply(build_document, axis=1)
 
-    examples: list[InputExample] = []
+    pairs: list[tuple[str, str]] = []
     groups = df.groupby("Book-Author")["_doc"].apply(list)
 
     for author, docs in groups.items():
         if not str(author).strip() or len(docs) < 2:
             continue
-        pairs = list(combinations(docs, 2))
-        if len(pairs) > MAX_PAIRS_PER_AUTHOR:
-            pairs = random.sample(pairs, MAX_PAIRS_PER_AUTHOR)
-        for a, b in pairs:
-            examples.append(InputExample(texts=[a, b]))
 
-    random.shuffle(examples)
-    return examples
+        n           = len(docs)
+        total_pairs = n * (n - 1) // 2
+
+        if total_pairs > MAX_PAIRS_PER_AUTHOR:
+            # Amostra diretamente por índice — evita gerar O(n²) pares em memória
+            seen: set[tuple[int, int]] = set()
+            author_pairs: list[tuple[str, str]] = []
+            while len(author_pairs) < MAX_PAIRS_PER_AUTHOR:
+                i, j = sorted(random.sample(range(n), 2))
+                if (i, j) not in seen:
+                    seen.add((i, j))
+                    author_pairs.append((docs[i], docs[j]))
+        else:
+            author_pairs = list(combinations(docs, 2))
+
+        pairs.extend(author_pairs)
+
+    random.shuffle(pairs)
+    return pairs
 
 
 # ── Main ──────────────────────────────────────────────────────────────────────
@@ -69,31 +86,42 @@ def build_pairs(df: pd.DataFrame) -> list[InputExample]:
 def main() -> None:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    df       = load_csv(CSV_PATH, label="fine_tune")
+    df = load_csv(CSV_PATH, label="fine_tune")
 
     print("[fine_tune] Gerando pares de treinamento (mesmo autor = positivo) …")
-    examples = build_pairs(df)
-    print(f"[fine_tune] {len(examples):,} pares gerados")
+    pairs = build_pairs(df)
+    print(f"[fine_tune] {len(pairs):,} pares gerados")
+
+    anchors, positives = zip(*pairs)
+    dataset = Dataset.from_dict({"anchor": list(anchors), "positive": list(positives)})
 
     print(f"[fine_tune] Carregando modelo base '{BASE_MODEL}' …")
     model = SentenceTransformer(BASE_MODEL)
+    loss  = losses.MultipleNegativesRankingLoss(model)
 
-    loader       = DataLoader(examples, shuffle=True, batch_size=BATCH_SIZE, pin_memory=False)
-    loss         = losses.MultipleNegativesRankingLoss(model)
-    warmup_steps = int(len(loader) * EPOCHS * WARMUP_RATIO)
+    args = SentenceTransformerTrainingArguments(
+        output_dir=str(OUTPUT_DIR),
+        num_train_epochs=EPOCHS,
+        per_device_train_batch_size=BATCH_SIZE,
+        warmup_ratio=WARMUP_RATIO,
+        learning_rate=LEARNING_RATE,
+        seed=SEED,
+    )
 
+    steps_per_epoch = len(dataset) // BATCH_SIZE
     print(
         f"[fine_tune] Treinando: {EPOCHS} época(s) | "
-        f"{len(loader)} steps/época | warmup={warmup_steps} …"
+        f"~{steps_per_epoch} steps/época | warmup={WARMUP_RATIO:.0%} …"
     )
-    model.fit(
-        train_objectives=[(loader, loss)],
-        epochs=EPOCHS,
-        warmup_steps=warmup_steps,
-        optimizer_params={"lr": LEARNING_RATE},
-        show_progress_bar=True,
-        output_path=str(OUTPUT_DIR),
+
+    trainer = SentenceTransformerTrainer(
+        model=model,
+        args=args,
+        train_dataset=dataset,
+        loss=loss,
     )
+    trainer.train()
+    model.save_pretrained(str(OUTPUT_DIR))
 
     print(f"\n[fine_tune] Modelo salvo em {OUTPUT_DIR}")
     print("[fine_tune] Próximo passo: python indexer.py")
