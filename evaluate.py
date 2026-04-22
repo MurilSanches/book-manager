@@ -22,7 +22,9 @@ distintos.
 
 Saída:
   • Tabela rica no terminal
-  • evaluate_results.png  — gráfico de barras comparativo
+  • evaluates/results.csv  — métricas numéricas de todos os experimentos
+  • evaluates/hit1.png, hit5.png, hit10.png, mrr10.png — gráficos comparativos
+  • evaluates/cache_*.npz  — embeddings em cache para reruns mais rápidos
 """
 
 from __future__ import annotations
@@ -38,7 +40,6 @@ from rich.console import Console
 from rich.table import Table
 from sentence_transformers import SentenceTransformer
 from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.metrics.pairwise import cosine_similarity
 from tqdm import tqdm
 
 from utils import build_document, load_csv
@@ -54,6 +55,7 @@ N_SAMPLES        = 500     # queries avaliadas (subconjunto do corpus)
 K_VALUES         = [1, 5, 10]
 RANDOM_SEED      = 42
 BATCH_SIZE       = 256
+CACHE_EMBEDDINGS = True    # False força re-encoding mesmo com cache existente
 
 console = Console()
 
@@ -75,17 +77,35 @@ def hit_at_k(ranked_isbns: list[str], target_isbn: str, k: int) -> int:
 def build_sbert_index(
     model: SentenceTransformer,
     corpus_df: pd.DataFrame,
+    label: str = "",
 ) -> tuple[faiss.Index, list[str]]:
-    """Encoda o corpus uma vez e retorna o índice FAISS e a lista de ISBNs."""
+    """Encoda o corpus (com cache em disco) e retorna o índice FAISS e ISBNs."""
+    EVAL_DIR.mkdir(exist_ok=True)
+
     corpus_docs  = corpus_df.apply(build_document, axis=1).tolist()
     corpus_isbns = corpus_df["ISBN"].tolist()
-    vecs = model.encode(
-        corpus_docs,
-        batch_size=BATCH_SIZE,
-        show_progress_bar=False,
-        convert_to_numpy=True,
-        normalize_embeddings=True,
-    ).astype(np.float32)
+
+    cache_path = EVAL_DIR / f"cache_{label.replace(' ', '_').lower()}.npz"
+    vecs       = None
+
+    if CACHE_EMBEDDINGS and cache_path.exists():
+        cached = np.load(cache_path)
+        if int(cached["size"]) == len(corpus_df) and int(cached["seed"]) == RANDOM_SEED:
+            console.print(f"[dim]Cache encontrado para {label} — pulando encoding.[/dim]")
+            vecs = cached["embeddings"].astype(np.float32)
+
+    if vecs is None:
+        vecs = model.encode(
+            corpus_docs,
+            batch_size=BATCH_SIZE,
+            show_progress_bar=False,
+            convert_to_numpy=True,
+            normalize_embeddings=True,
+        ).astype(np.float32)
+        if CACHE_EMBEDDINGS:
+            np.savez(cache_path, embeddings=vecs, size=len(corpus_df), seed=RANDOM_SEED)
+            console.print(f"[dim]Cache salvo em {cache_path}[/dim]")
+
     index = faiss.IndexFlatIP(vecs.shape[1])
     index.add(vecs)
     return index, corpus_isbns
@@ -133,10 +153,10 @@ def evaluate_sbert(
 def build_tfidf_index(
     corpus_df: pd.DataFrame,
 ) -> tuple[TfidfVectorizer, any, list[str]]:
-    """Constrói a matriz TF-IDF do corpus uma vez."""
+    """Constrói a matriz TF-IDF L2-normalizada do corpus uma vez."""
     corpus_docs  = corpus_df.apply(build_document, axis=1).tolist()
     corpus_isbns = corpus_df["ISBN"].tolist()
-    tfidf  = TfidfVectorizer(max_features=50_000)
+    tfidf  = TfidfVectorizer(max_features=50_000, norm="l2")
     matrix = tfidf.fit_transform(corpus_docs)
     return tfidf, matrix, corpus_isbns
 
@@ -162,7 +182,8 @@ def evaluate_tfidf(
 
         t0     = time.perf_counter()
         q_vec  = tfidf.transform([query])
-        scores = cosine_similarity(q_vec, matrix).flatten()
+        # Produto interno em matrizes esparsas (equivale a cosine com norm=l2)
+        scores = (matrix @ q_vec.T).toarray().flatten()
         latencies.append((time.perf_counter() - t0) * 1000)
 
         top_indices = scores.argsort()[::-1][:max(K_VALUES)]
@@ -199,6 +220,14 @@ def print_table(results: dict[str, dict]) -> None:
             f"{m['Latência ms']:.1f}",
         )
     console.print(table)
+
+
+def save_results_csv(results: dict[str, dict]) -> None:
+    EVAL_DIR.mkdir(exist_ok=True)
+    rows    = [{"Experimento": name, **metrics} for name, metrics in results.items()]
+    outpath = EVAL_DIR / "results.csv"
+    pd.DataFrame(rows).to_csv(outpath, index=False, float_format="%.2f")
+    console.print(f"[green]Resultados salvos em {outpath}[/green]")
 
 
 def save_charts(results: dict[str, dict]) -> None:
@@ -277,15 +306,15 @@ def main() -> None:
 
     results: dict[str, dict] = {}
 
-    # SBERT: indexa o corpus uma vez por modelo, reutiliza nas 3 estratégias
+    # SBERT: indexa o corpus uma vez por modelo (com cache), reutiliza nas 3 estratégias
     for label, model in sbert_models.items():
         console.print(f"[cyan]Indexando corpus para {label} …[/cyan]")
-        index, corpus_isbns = build_sbert_index(model, corpus_df)
+        index, corpus_isbns = build_sbert_index(model, corpus_df, label=label)
         for strategy_name, query_fn in strategies.items():
             key = f"{label} — {strategy_name}"
             results[key] = evaluate_sbert(model, index, corpus_isbns, samples, query_fn, strategy_name, label)
 
-    # TF-IDF: idem — constrói a matriz uma vez, reutiliza nas 3 estratégias
+    # TF-IDF: constrói a matriz uma vez, reutiliza nas 3 estratégias
     console.print("[cyan]Indexando corpus para TF-IDF …[/cyan]")
     tfidf, matrix, corpus_isbns_tfidf = build_tfidf_index(corpus_df)
     for strategy_name, query_fn in strategies.items():
@@ -302,6 +331,7 @@ def main() -> None:
         + "[/dim]"
     )
 
+    save_results_csv(results)
     save_charts(results)
 
 
