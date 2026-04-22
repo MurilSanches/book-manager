@@ -28,6 +28,8 @@ import pandas as pd
 from sentence_transformers import InputExample, SentenceTransformer, losses
 from torch.utils.data import DataLoader
 
+from utils import build_document, load_csv
+
 # ── Config ────────────────────────────────────────────────────────────────────
 
 CSV_PATH             = Path(__file__).parent / "Books.csv"
@@ -39,31 +41,6 @@ EPOCHS               = 1
 WARMUP_RATIO         = 0.2    # warmup maior → atualização mais suave no início
 LEARNING_RATE        = 2e-6   # LR baixo → evita catastrophic forgetting do pré-treino
 SEED                 = 42
-
-# ── Helpers ───────────────────────────────────────────────────────────────────
-
-def build_document(row: pd.Series) -> str:
-    parts = [
-        str(row.get("Book-Title", "")).strip(),
-        f"by {row.get('Book-Author', '').strip()}",
-    ]
-    year = str(row.get("Year-Of-Publication", "")).strip()
-    if year and year != "0" and year.isdigit():
-        parts.append(f"({year})")
-    publisher = str(row.get("Publisher", "")).strip()
-    if publisher:
-        parts.append(f"— {publisher}")
-    return " ".join(parts)
-
-
-def load_csv(path: Path) -> pd.DataFrame:
-    print(f"[fine_tune] Lendo {path} …")
-    df = pd.read_csv(path, encoding="latin-1", on_bad_lines="skip", dtype=str)
-    df.fillna("", inplace=True)
-    df = df[df["Book-Title"].str.strip() != ""].reset_index(drop=True)
-    print(f"[fine_tune] {len(df):,} livros carregados")
-    return df
-
 
 def build_pairs(df: pd.DataFrame) -> list[InputExample]:
     """Gera pares positivos (mesmo autor) para o MultipleNegativesRankingLoss."""
@@ -92,7 +69,7 @@ def build_pairs(df: pd.DataFrame) -> list[InputExample]:
 def main() -> None:
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
-    df       = load_csv(CSV_PATH)
+    df       = load_csv(CSV_PATH, label="fine_tune")
 
     print("[fine_tune] Gerando pares de treinamento (mesmo autor = positivo) …")
     examples = build_pairs(df)

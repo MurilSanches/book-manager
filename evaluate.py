@@ -41,6 +41,8 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 from tqdm import tqdm
 
+from utils import build_document, load_csv
+
 # ── Config ────────────────────────────────────────────────────────────────────
 
 CSV_PATH         = Path(__file__).parent / "Books.csv"
@@ -56,26 +58,6 @@ console = Console()
 
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
-def build_doc(row: pd.Series) -> str:
-    parts = [row.get("Book-Title", "").strip(), f"by {row.get('Book-Author', '').strip()}"]
-    year = str(row.get("Year-Of-Publication", "")).strip()
-    if year and year != "0" and year.isdigit():
-        parts.append(f"({year})")
-    pub = row.get("Publisher", "").strip()
-    if pub:
-        parts.append(f"— {pub}")
-    return " ".join(parts)
-
-
-def load_csv() -> pd.DataFrame:
-    console.print("[cyan]Carregando CSV …[/cyan]")
-    df = pd.read_csv(CSV_PATH, encoding="latin-1", on_bad_lines="skip", dtype=str)
-    df.fillna("", inplace=True)
-    df = df[df["Book-Title"].str.strip() != ""].reset_index(drop=True)
-    console.print(f"[cyan]{len(df):,} livros carregados[/cyan]")
-    return df
-
-
 def reciprocal_rank(ranked_isbns: list[str], target_isbn: str, k: int = 10) -> float:
     for i, isbn in enumerate(ranked_isbns[:k]):
         if isbn == target_isbn:
@@ -89,18 +71,13 @@ def hit_at_k(ranked_isbns: list[str], target_isbn: str, k: int) -> int:
 
 # ── SentenceBERT evaluation ───────────────────────────────────────────────────
 
-def evaluate_sbert(
+def build_sbert_index(
     model: SentenceTransformer,
     corpus_df: pd.DataFrame,
-    samples: pd.DataFrame,
-    query_fn,
-    strategy_name: str,
-    label: str,
-) -> dict:
-    corpus_docs  = corpus_df.apply(build_doc, axis=1).tolist()
+) -> tuple[faiss.Index, list[str]]:
+    """Encoda o corpus uma vez e retorna o índice FAISS e a lista de ISBNs."""
+    corpus_docs  = corpus_df.apply(build_document, axis=1).tolist()
     corpus_isbns = corpus_df["ISBN"].tolist()
-
-    # Indexa o corpus com este modelo (espaço vetorial próprio)
     vecs = model.encode(
         corpus_docs,
         batch_size=BATCH_SIZE,
@@ -108,15 +85,24 @@ def evaluate_sbert(
         convert_to_numpy=True,
         normalize_embeddings=True,
     ).astype(np.float32)
-
     index = faiss.IndexFlatIP(vecs.shape[1])
     index.add(vecs)
+    return index, corpus_isbns
 
+
+def evaluate_sbert(
+    model: SentenceTransformer,
+    index: faiss.Index,
+    corpus_isbns: list[str],
+    samples: pd.DataFrame,
+    query_fn,
+    strategy_name: str,
+    label: str,
+) -> dict:
+    isbn_set  = set(corpus_isbns)
     hits      = {k: [] for k in K_VALUES}
     rrs       = []
     latencies = []
-
-    isbn_set = set(corpus_isbns)
 
     for _, row in tqdm(samples.iterrows(), total=len(samples), desc=f"{label} [{strategy_name}]"):
         query  = query_fn(row)
@@ -143,19 +129,26 @@ def evaluate_sbert(
 
 # ── TF-IDF baseline ───────────────────────────────────────────────────────────
 
-def evaluate_tfidf(
+def build_tfidf_index(
     corpus_df: pd.DataFrame,
+) -> tuple[TfidfVectorizer, any, list[str]]:
+    """Constrói a matriz TF-IDF do corpus uma vez."""
+    corpus_docs  = corpus_df.apply(build_document, axis=1).tolist()
+    corpus_isbns = corpus_df["ISBN"].tolist()
+    tfidf  = TfidfVectorizer(max_features=50_000)
+    matrix = tfidf.fit_transform(corpus_docs)
+    return tfidf, matrix, corpus_isbns
+
+
+def evaluate_tfidf(
+    tfidf: TfidfVectorizer,
+    matrix,
+    corpus_isbns: list[str],
     samples: pd.DataFrame,
     query_fn,
     strategy_name: str,
 ) -> dict:
-    corpus_docs  = corpus_df.apply(build_doc, axis=1).tolist()
-    corpus_isbns = corpus_df["ISBN"].tolist()
-    isbn_set     = set(corpus_isbns)
-
-    tfidf  = TfidfVectorizer(max_features=50_000)
-    matrix = tfidf.fit_transform(corpus_docs)
-
+    isbn_set  = set(corpus_isbns)
     hits      = {k: [] for k in K_VALUES}
     rrs       = []
     latencies = []
@@ -249,7 +242,7 @@ def save_charts(results: dict[str, dict]) -> None:
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 def main() -> None:
-    df = load_csv()
+    df = load_csv(CSV_PATH)
 
     # Corpus fechado de avaliação (garante comparação justa entre modelos)
     corpus_size = min(EVAL_CORPUS_SIZE, len(df))
@@ -260,14 +253,14 @@ def main() -> None:
     )
 
     # Modelos a comparar
-    models: dict[str, SentenceTransformer] = {}
+    sbert_models: dict[str, SentenceTransformer] = {}
 
     console.print(f"[cyan]Carregando SBERT base ({BASE_MODEL}) …[/cyan]")
-    models["SBERT base"] = SentenceTransformer(BASE_MODEL)
+    sbert_models["SBERT base"] = SentenceTransformer(BASE_MODEL)
 
     if FINETUNED_DIR.exists():
         console.print(f"[cyan]Carregando SBERT fine-tunado ({FINETUNED_DIR}) …[/cyan]")
-        models["SBERT fine-tunado"] = SentenceTransformer(str(FINETUNED_DIR))
+        sbert_models["SBERT fine-tunado"] = SentenceTransformer(str(FINETUNED_DIR))
     else:
         console.print("[yellow]Modelo fine-tunado não encontrado — rode fine_tune.py para incluí-lo.[/yellow]")
 
@@ -280,15 +273,20 @@ def main() -> None:
 
     results: dict[str, dict] = {}
 
-    for strategy_name, query_fn in strategies.items():
-        # SBERT (base e fine-tunado)
-        for label, model in models.items():
+    # SBERT: indexa o corpus uma vez por modelo, reutiliza nas 3 estratégias
+    for label, model in sbert_models.items():
+        console.print(f"[cyan]Indexando corpus para {label} …[/cyan]")
+        index, corpus_isbns = build_sbert_index(model, corpus_df)
+        for strategy_name, query_fn in strategies.items():
             key = f"{label} — {strategy_name}"
-            results[key] = evaluate_sbert(model, corpus_df, samples, query_fn, strategy_name, label)
+            results[key] = evaluate_sbert(model, index, corpus_isbns, samples, query_fn, strategy_name, label)
 
-        # TF-IDF baseline
-        key_tfidf = f"TF-IDF — {strategy_name}"
-        results[key_tfidf] = evaluate_tfidf(corpus_df, samples, query_fn, strategy_name)
+    # TF-IDF: idem — constrói a matriz uma vez, reutiliza nas 3 estratégias
+    console.print("[cyan]Indexando corpus para TF-IDF …[/cyan]")
+    tfidf, matrix, corpus_isbns_tfidf = build_tfidf_index(corpus_df)
+    for strategy_name, query_fn in strategies.items():
+        key = f"TF-IDF — {strategy_name}"
+        results[key] = evaluate_tfidf(tfidf, matrix, corpus_isbns_tfidf, samples, query_fn, strategy_name)
 
     # Relatório
     console.print()

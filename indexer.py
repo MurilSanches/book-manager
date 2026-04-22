@@ -21,6 +21,8 @@ import numpy as np
 import pandas as pd
 from sentence_transformers import SentenceTransformer
 
+from utils import build_document, load_csv
+
 # ── Config ────────────────────────────────────────────────────────────────────
 
 CSV_PATH   = Path(__file__).parent / "Books.csv"
@@ -29,48 +31,13 @@ _FINETUNED  = Path(__file__).parent / "model" / "books-sbert"
 MODEL_NAME  = str(_FINETUNED) if _FINETUNED.exists() else "all-MiniLM-L6-v2"
 BATCH_SIZE = 512                                           # ajuste conforme RAM/VRAM
 
-# ── Helpers ───────────────────────────────────────────────────────────────────
-
-def build_document(row: pd.Series) -> str:
-    """
-    Concatena os campos disponíveis em uma sentença para o embedding.
-    Quanto mais rico o texto, melhor a busca semântica.
-    """
-    parts = [
-        str(row.get("Book-Title", "")).strip(),
-        f"by {row.get('Book-Author', '').strip()}",
-    ]
-    year = str(row.get("Year-Of-Publication", "")).strip()
-    if year and year != "0" and year.isdigit():
-        parts.append(f"({year})")
-    publisher = str(row.get("Publisher", "")).strip()
-    if publisher:
-        parts.append(f"— {publisher}")
-    return " ".join(parts)
-
-
-def load_csv(path: Path) -> pd.DataFrame:
-    print(f"[indexer] Lendo {path} …")
-    df = pd.read_csv(
-        path,
-        encoding="latin-1",          # Book-Crossing usa latin-1
-        on_bad_lines="skip",
-        dtype=str,
-    )
-    df.fillna("", inplace=True)
-    # Remove linhas sem título
-    df = df[df["Book-Title"].str.strip() != ""].reset_index(drop=True)
-    print(f"[indexer] {len(df):,} livros carregados")
-    return df
-
-
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 def main() -> None:
     INDEX_DIR.mkdir(exist_ok=True)
 
     # 1. Carregar CSV
-    df = load_csv(CSV_PATH)
+    df = load_csv(CSV_PATH, label="indexer")
 
     # 2. Construir textos para embedding
     print("[indexer] Construindo documentos …")
@@ -101,14 +68,13 @@ def main() -> None:
 
     # 6. Salvar metadados
     metadata = (
-        df[["ISBN", "Book-Title", "Book-Author", "Year-Of-Publication", "Publisher", "Image-URL-M"]]
+        df[["ISBN", "Book-Title", "Book-Author", "Year-Of-Publication", "Publisher"]]
         .rename(columns={
-            "ISBN":                  "isbn",
-            "Book-Title":            "title",
-            "Book-Author":           "author",
-            "Year-Of-Publication":   "year",
-            "Publisher":             "publisher",
-            "Image-URL-M":           "image",
+            "ISBN":                "isbn",
+            "Book-Title":          "title",
+            "Book-Author":         "author",
+            "Year-Of-Publication": "year",
+            "Publisher":           "publisher",
         })
         .to_dict("records")
     )
