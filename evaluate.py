@@ -47,6 +47,7 @@ from utils import build_document, load_csv
 
 CSV_PATH         = Path(__file__).parent / "Books.csv"
 FINETUNED_DIR    = Path(__file__).parent / "model" / "books-sbert"
+EVAL_DIR         = Path(__file__).parent / "evaluates"
 BASE_MODEL       = "all-MiniLM-L6-v2"
 EVAL_CORPUS_SIZE = 5_000   # corpus fechado para avaliação justa entre modelos
 N_SAMPLES        = 500     # queries avaliadas (subconjunto do corpus)
@@ -201,12 +202,14 @@ def print_table(results: dict[str, dict]) -> None:
 
 
 def save_charts(results: dict[str, dict]) -> None:
-    """Salva um gráfico por métrica (4 imagens) — mais fácil de analisar."""
+    """Salva um gráfico por métrica em evaluates/."""
+    EVAL_DIR.mkdir(exist_ok=True)
+
     metrics = [
-        ("Hit@1",  "Hit@1 %",  "evaluate_hit1.png"),
-        ("Hit@5",  "Hit@5 %",  "evaluate_hit5.png"),
-        ("Hit@10", "Hit@10 %", "evaluate_hit10.png"),
-        ("MRR@10", "MRR@10 %", "evaluate_mrr10.png"),
+        ("Hit@1",  "Hit@1 %",  "hit1.png"),
+        ("Hit@5",  "Hit@5 %",  "hit5.png"),
+        ("Hit@10", "Hit@10 %", "hit10.png"),
+        ("MRR@10", "MRR@10 %", "mrr10.png"),
     ]
     colors = ["#7c3aed", "#059669", "#2563eb", "#d97706", "#dc2626"]
     names  = list(results.keys())
@@ -214,7 +217,8 @@ def save_charts(results: dict[str, dict]) -> None:
     width  = 0.6
 
     for metric_key, metric_label, filename in metrics:
-        vals = [results[name][metric_key] for name in names]
+        vals    = [results[name][metric_key] for name in names]
+        outpath = EVAL_DIR / filename
 
         fig, ax = plt.subplots(figsize=(10, 5))
         bars = ax.bar(x, vals, width, color=[colors[i % len(colors)] for i in range(len(names))], alpha=0.85)
@@ -234,8 +238,8 @@ def save_charts(results: dict[str, dict]) -> None:
         ax.spines[["top", "right"]].set_visible(False)
 
         plt.tight_layout()
-        plt.savefig(filename, dpi=150, bbox_inches="tight")
-        console.print(f"[green]Gráfico salvo em {filename}[/green]")
+        plt.savefig(outpath, dpi=150, bbox_inches="tight")
+        console.print(f"[green]Gráfico salvo em {outpath}[/green]")
         plt.close(fig)
 
 
