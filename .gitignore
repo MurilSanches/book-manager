@@ -1,0 +1,10 @@
+.env
+Books.csv
+.venv/
+__pycache__/
+.claude
+*.pyc
+index/
+model/
+checkpoints/
+*.png
