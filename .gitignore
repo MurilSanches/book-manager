@@ -1,5 +1,6 @@
 .env
 Books.csv
+CLAUDE.md
 .venv/
 __pycache__/
 .claude
