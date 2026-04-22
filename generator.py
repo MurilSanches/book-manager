@@ -12,8 +12,9 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-MODEL      = "claude-haiku-4-5"
-MAX_TOKENS = 512
+MODEL             = "claude-haiku-4-5"
+MAX_TOKENS        = 512
+MAX_HISTORY_TURNS = 5  # últimas N trocas passadas ao LLM
 
 _client: anthropic.Anthropic | None = None
 
@@ -54,18 +55,33 @@ def _build_context(query: str, books: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def generate_response(query: str, books: list[dict]) -> str | None:
+def _build_messages(query: str, books: list[dict], history: list[list[str]]) -> list[dict]:
+    messages = []
+
+    # Inclui as últimas N trocas do histórico
+    for user_msg, assistant_msg in history[-MAX_HISTORY_TURNS:]:
+        if user_msg:
+            messages.append({"role": "user",      "content": str(user_msg)})
+        if assistant_msg:
+            messages.append({"role": "assistant", "content": str(assistant_msg)})
+
+    messages.append({"role": "user", "content": _build_context(query, books)})
+    return messages
+
+
+def generate_response(query: str, books: list[dict], history: list[list[str]] | None = None) -> str | None:
     """
     Retorna uma resposta gerada pelo LLM, ou None se a API estiver indisponível.
     O chamador deve usar o formatter de markdown como fallback quando None.
     """
     try:
-        client  = _get_client()
-        message = client.messages.create(
+        client   = _get_client()
+        messages = _build_messages(query, books, history or [])
+        message  = client.messages.create(
             model=MODEL,
             max_tokens=MAX_TOKENS,
             system=SYSTEM_PROMPT,
-            messages=[{"role": "user", "content": _build_context(query, books)}],
+            messages=messages,
         )
         return message.content[0].text or None
     except anthropic.AuthenticationError:

@@ -108,8 +108,8 @@ def chat(message: str, history: list[list[str]]) -> str:
     if not results:
         return "Não encontrei livros para essa busca. Tente outros termos."
 
-    # AG layer: tenta resposta gerada pelo LLM
-    llm_response = generate_response(message, results)
+    # AG layer: tenta resposta gerada pelo LLM (com histórico da conversa)
+    llm_response = generate_response(message, results, history)
     if llm_response:
         return llm_response
 
