@@ -81,10 +81,24 @@ Baixe o **Book-Crossing Dataset** do Kaggle e coloque o arquivo `Books.csv` na r
 
 > [https://www.kaggle.com/datasets/arashnic/book-recommendation-dataset](https://www.kaggle.com/datasets/arashnic/book-recommendation-dataset)
 
+Escolha uma das duas opções abaixo:
+
+**Opção A — Modelo base** (mais rápido, sem treinamento)
 ```bash
 python indexer.py
-# leva ~5–15 min e gera index/books.faiss e index/metadata.pkl
+# usa all-MiniLM-L6-v2 direto, leva ~5–15 min
 ```
+
+**Opção B — Modelo fine-tunado** (experimento opcional)
+
+O fine-tuning especializa o SentenceBERT no domínio de livros: treina o modelo para aproximar livros do mesmo autor no espaço vetorial, sem precisar de anotações manuais.
+
+```bash
+python fine_tune.py   # treina o modelo (~10–30 min), salva em model/books-sbert/
+python indexer.py     # continua indexando com all-MiniLM-L6-v2
+```
+
+O `app.py` e o `indexer.py` usam sempre `all-MiniLM-L6-v2`, mesmo que `model/books-sbert/` exista.
 
 ### 4. Iniciar o chatbot
 
@@ -102,19 +116,6 @@ index/
 ├── books.faiss    (~400 MB) — índice vetorial FAISS
 └── metadata.pkl   (~50 MB)  — metadados dos livros (título, autor, etc.)
 ```
-
----
-
-## Fine-tuning (opcional)
-
-Treina o SentenceBERT no domínio de livros usando pares do mesmo autor:
-
-```bash
-python fine_tune.py   # ~10–30 min, salva em model/books-sbert/
-python indexer.py     # re-indexa com o modelo fine-tunado
-```
-
-O `app.py` carrega automaticamente o modelo fine-tunado se ele existir.
 
 ## Avaliação (opcional)
 

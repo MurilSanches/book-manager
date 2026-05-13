@@ -9,3 +9,5 @@ index/
 model/
 checkpoints/
 evaluates/
+.chrome-*
+gradio-*
