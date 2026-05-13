@@ -27,8 +27,7 @@ from utils import build_document, load_csv
 
 CSV_PATH   = Path(__file__).parent / "Books.csv"
 INDEX_DIR  = Path(__file__).parent / "index"
-_FINETUNED  = Path(__file__).parent / "model" / "books-sbert"
-MODEL_NAME  = str(_FINETUNED) if _FINETUNED.exists() else "all-MiniLM-L6-v2"
+MODEL_NAME  = "all-MiniLM-L6-v2"
 BATCH_SIZE = 512                                           # ajuste conforme RAM/VRAM
 
 # ── Main ──────────────────────────────────────────────────────────────────────
